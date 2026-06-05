@@ -151,8 +151,14 @@ def serve_dashboard():
 
 
 if __name__ == "__main__":
-    port  = int(os.getenv("PORT", 5000))
-    debug = os.getenv("FLASK_DEBUG", "0") == "1"   # safe default: OFF
+    port = int(os.getenv("PORT", 10000))
+    debug = os.getenv("FLASK_DEBUG", "0") == "1"
+
     print(f"\n  IPL Dashboard → http://localhost:{port}/")
     print(f"  IPL API       → http://localhost:{port}/api/health\n")
-    app.run(debug=debug, port=port)
+
+    app.run(
+        host="0.0.0.0",
+        port=port,
+        debug=debug
+    )
