@@ -1,4 +1,4 @@
-DROP DATABASE IF EXISTS IPL_DB;
+-- Use a fresh MySQL instance with no existing IPL_DB schema.
 CREATE DATABASE IPL_DB
     CHARACTER SET utf8mb4
     COLLATE utf8mb4_unicode_ci;

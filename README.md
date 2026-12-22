@@ -1,251 +1,75 @@
-# 🏏 IPL Command Centre
+# IPL Command Centre
 
-A full-stack **IPL (Indian Premier League) Analytics Dashboard** built with a **Flask REST API** backend, **MySQL** database, and a single-page HTML frontend. Manage teams, players, matches, seasons, stats, and admin users — all from one place.
+Open a final, drag across the run chart and see when the chase changed. Pick a batter or bowler to follow their season, then open any innings behind their figures.
 
----
+![Season overview with the final, season leaders, run progression and league form](preview.png)
 
-## 📸 Project Overview
+## Try the archive
 
-| Layer | Technology |
-|-------|-----------|
-| Backend | Python 3 + Flask |
-| Database | MySQL (with Views & Stored Procedures) |
-| Frontend | Single-page HTML dashboard (`ipl_dashboard.html`) |
-| Auth | Session-based admin login with bcrypt password hashing |
-| Rate Limiting | Flask-Limiter (10 login attempts/min per IP) |
-| Security | CORS, Audit Logging, Session Expiry (8 hrs) |
+1. [Download the project ZIP](https://github.com/Pranav310607/ipl-command-centre/archive/refs/heads/main.zip) and extract the whole folder.
+2. Open **ipl_dashboard.html** in a modern browser. Keep the JavaScript, CSS and SVG files beside it.
+3. Choose a season or press **/** to find a player, team or venue. Try **Kohli** in 2026 or compare **GT** and **RCB** across all seasons.
 
----
+The archive works offline without installing any dependencies.
 
-## 📁 Project Structure
+- **Overview** pairs the featured match with its run progression. Move over the graph, drag on a phone or use the arrow keys on the slider. Rings mark overs with wickets.
+- **Matches** filters by team, stage, date or venue. Open the scorecard for batting, bowling, target and Super Over details.
+- **Players** switches between runs and wickets. Select a player for a season log. Matches and Players can export the current filter to CSV.
+- **Head to head** compares two franchises within a season or across the entire archive.
 
-```
-ipl_final/
-├── app.py                  # Flask app entry point, blueprints, CORS, rate limiter
-├── db.py                   # MySQL connection helper (query / call_procedure)
-├── ipldb.sql               # Full database schema + seed data
-├── admin_setup.sql         # Admin, Admin_Session, Audit_Log table setup
-├── ipl_dashboard.html      # Single-page frontend dashboard
-├── requirements.txt        # Python dependencies
-├── .env.example            # Environment variable template
-├── .gitignore              # Git ignore rules
-└── routes/
-    ├── __init__.py
-    ├── teams.py            # /api/teams endpoints
-    ├── players.py          # /api/players endpoints
-    ├── matches.py          # /api/matches endpoints
-    ├── seasons.py          # /api/seasons endpoints
-    ├── stats.py            # /api/stats endpoints
-    └── admin.py            # /api/admin endpoints (auth required)
+## How the scores are built
+
+The snapshot contains 1,243 recorded matches from 2008 through 2026. The Python importer reads deliveries directly from the Cricsheet ZIP. It counts legal balls, calculates batting and bowling figures, stores end-of-over totals and uses registry IDs to group players. The browser computes leaderboards from the selected matches.
+
+The MySQL scripts contain **24 demonstration fixtures across two seasons**, with sample scores and partial player records. Edits to those tables stay in the local database. They do not affect the historical archive.
+
+- An innings of 18.4 overs contains 112 legal balls. Wides and no-balls do not count toward a bowler's legal deliveries. Wides do not count as balls faced. Byes and leg-byes are excluded from bowling runs.
+- Super Overs appear in individual scorecards. Regulation totals and player leaderboards exclude them. A tiebreaker winner counts in head-to-head results.
+- League form includes only recorded league games. Read the last five from left to right, newest on the right. Teams sort by wins, then fewer losses, then team code. Official standings can differ because some fixtures have no delivery data and net run rate is outside this calculation.
+- Head-to-head comparisons combine historical names for Delhi, Punjab and RCB. Deccan Chargers and Sunrisers Hyderabad remain separate.
+
+### Refresh the data
+
+Download [IPL JSON from Cricsheet](https://cricsheet.org/downloads/ipl_json.zip). From the project directory, use Python 3.10 or later. The importer and scoring tests use only the standard library.
+
+```sh
+python build_archive.py path/to/ipl_json.zip
+python -m unittest test_archive -v
 ```
 
----
+This replaces `archive.js` and copies the supplied license to `DATA-LICENSE.txt`. To exercise the interface with Playwright, run the following in a development copy.
 
-## ⚙️ Setup & Installation
-
-### Prerequisites
-- Python 3.8+
-- MySQL 8.0+
-- pip
-
----
-
-### Step 1 — Import the Database
-
-```bash
-mysql -u root -p < ipldb.sql
-mysql -u root -p IPL_DB < admin_setup.sql
+```sh
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+node test_ui.cjs
 ```
 
----
+## Optional Flask and MySQL workspace
 
-### Step 2 — Install Python Dependencies
+Use a fresh local MySQL 8 instance without an existing `IPL_DB` schema. Preserve any existing work before importing. In the MySQL client, working from the repository root, run
 
-```bash
-pip install -r requirements.txt
+```sql
+SOURCE ipldb.sql
+SOURCE admin_setup.sql
 ```
 
----
+Create a local database user with the required permissions on IPL_DB. Copy `.env.example` to `.env` and fill in your local connection details. Keep that file private. In a Python virtual environment, run
 
-### Step 3 — Configure Environment
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` with your credentials:
-
-```env
-DB_HOST=localhost
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=your_password_here
-DB_NAME=IPL_DB
-FLASK_ENV=development
-FLASK_DEBUG=0
-ALLOWED_ORIGIN=http://localhost:5000
-PORT=5000
-```
-
-> ⚠️ **Never commit `.env` to version control** — it is already in `.gitignore`.
-
----
-
-### Step 4 — Start the Server
-
-```bash
+```sh
+python -m pip install -r requirements.txt
+python -m flask --app app create-admin your_username
 python app.py
 ```
 
-| URL | Description |
-|-----|-------------|
-| `http://localhost:5000/` | IPL Dashboard (HTML frontend) |
-| `http://localhost:5000/api/health` | Health check |
+Enter a password of at least 12 characters at the prompt. If you upgraded an older copy, remove or change any old demo accounts in your own database. This version does not provision admin accounts over HTTP.
 
----
+- [Archive](http://127.0.0.1:5000/) serves the same offline files through Flask.
+- [Database tools](http://127.0.0.1:5000/database) opens the original database workspace, including admin actions and audit history.
+- [Health check](http://127.0.0.1:5000/api/health) checks connectivity to the team table. A 503 indicates the database workspace is unavailable. The archive can still be opened.
 
-### Step 5 — Initialize Admin Tables
+The database workspace is intended for local development.
 
-Visit this URL once in your browser after starting the server:
+## Data credit
 
-```
-http://localhost:5000/api/setup-admin
-```
-
-This creates the `Admin`, `Admin_Session`, and `Audit_Log` tables and sets up a default admin user.
-
-> Default credentials — **username:** `admin` / **password:** `admin123`  
-> ⚠️ Change this immediately after first login via the admin panel.
-
----
-
-## 🔌 API Reference
-
-### Health
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/health` | Server + DB connection check |
-
----
-
-### Teams
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/teams` | All active teams |
-| GET | `/api/teams/<id>` | Single team detail |
-| GET | `/api/teams/<id>/squad?season=17` | Squad for a season |
-| GET | `/api/teams/<id>/staff` | Coaching staff |
-| GET | `/api/teams/<id>/stats?season=17` | Points table entry |
-
----
-
-### Players
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/players` | All players — filter with `role`, `nationality`, `season`, `search` |
-| GET | `/api/players/<id>` | Single player detail |
-| GET | `/api/players/<id>/batting` | Career batting stats |
-| GET | `/api/players/<id>/bowling` | Career bowling stats |
-| GET | `/api/players/<id>/career` | Full career statistics |
-| GET | `/api/players/<id>/matches` | Match history |
-| GET | `/api/players/<id>/team?season=17` | Team for a given season |
-| POST | `/api/players/sync-stats/<id>` | Recalculate career stats |
-
----
-
-### Matches
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/matches?season=17` | All matches — filter with `season`, `team`, `type` |
-| GET | `/api/matches/<id>` | Match header |
-| GET | `/api/matches/<id>/summary` | Toss, player of match, win margin |
-| GET | `/api/matches/<id>/scorecard` | Full scorecard (stored procedure) |
-| GET | `/api/matches/<id>/innings` | Innings summary |
-| GET | `/api/matches/<id>/innings/<no>/batting` | Batting scorecard |
-| GET | `/api/matches/<id>/innings/<no>/bowling` | Bowling scorecard |
-
----
-
-### Seasons
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/seasons` | All seasons |
-| GET | `/api/seasons/<no>` | Season detail |
-| GET | `/api/seasons/<no>/standings` | Points table |
-| GET | `/api/seasons/<no>/matches` | All matches in season |
-| GET | `/api/seasons/<no>/awards` | Awards |
-| GET | `/api/seasons/<no>/top-batsmen?limit=10` | Orange cap leaderboard |
-| GET | `/api/seasons/<no>/top-bowlers?limit=10` | Purple cap leaderboard |
-| POST | `/api/seasons/<no>/finalize` | Finalize season winner |
-| POST | `/api/seasons/<no>/update-nrr` | Recalculate NRR |
-
----
-
-### Stats
-| Method | Route | Description |
-|--------|-------|-------------|
-| GET | `/api/stats/batting?season=17&limit=20` | Batting leaderboard |
-| GET | `/api/stats/bowling?season=17&limit=20` | Bowling leaderboard |
-| GET | `/api/stats/awards?season=17` | Awards list |
-| GET | `/api/stats/milestones?season=17` | 50s, 100s, 5-wicket hauls |
-| GET | `/api/stats/head-to-head?team1=1&team2=2` | Head-to-head record |
-
----
-
-### Admin *(requires `X-Session-Id` header after login)*
-| Method | Route | Description |
-|--------|-------|-------------|
-| POST | `/api/admin/login` | Login (rate limited: 10/min per IP) |
-| POST | `/api/admin/logout` | Logout |
-| GET | `/api/admin/me` | Current session info |
-| POST | `/api/admin/change-password` | Change password |
-| GET/POST | `/api/admin/players` | List / add players |
-| PUT/DELETE | `/api/admin/players/<id>` | Update / deactivate player |
-| GET/POST | `/api/admin/teams` | List / add teams |
-| PUT | `/api/admin/teams/<id>` | Update team |
-| POST | `/api/admin/seasons` | Create season |
-| GET/POST/DELETE | `/api/admin/contracts` | Manage contracts |
-| POST | `/api/admin/matches` | Add match |
-| PUT | `/api/admin/matches/<id>` | Update match + summary |
-| POST | `/api/admin/innings` | Add innings |
-| POST | `/api/admin/batting-score` | Add batting score |
-| POST | `/api/admin/bowling-score` | Add bowling score |
-| GET/POST | `/api/admin/awards` | List / assign awards |
-| DELETE | `/api/admin/awards/<id>` | Remove award |
-| POST | `/api/admin/staff` | Add coaching staff |
-| DELETE | `/api/admin/staff/<id>` | Deactivate staff |
-| GET/POST | `/api/admin/owners` | List / add owners |
-| GET/POST | `/api/admin/stadiums` | List / add stadiums |
-| GET | `/api/admin/audit` | Audit log *(superadmin only)* |
-| GET/POST | `/api/admin/users` | List / create admin users *(superadmin only)* |
-
----
-
-## 🔒 Security Features
-
-- Passwords hashed with **bcrypt** via `werkzeug.security` — no plain text storage
-- Login **rate-limited** to 10 attempts per minute per IP
-- Sessions expire after **8 hours** of inactivity
-- All admin writes recorded in the **Audit_Log** table
-- **CORS** restricted to `ALLOWED_ORIGIN` (configurable via `.env`)
-- `.env` excluded from version control via `.gitignore`
-
----
-
-## 🛠️ Tech Stack
-
-```
-Flask              — Python web framework
-Flask-CORS         — Cross-Origin Resource Sharing
-Flask-Limiter      — API rate limiting
-mysql-connector-python — MySQL database driver
-python-dotenv      — Environment variable management
-werkzeug           — Password hashing (bcrypt)
-```
-
----
-
-## 👤 Author
-
-**Pranav** — Database Management Systems / Full Stack Project  
-GitHub: [Pranav310607](https://github.com/Pranav310607)
+The match archive contains adapted data from [Cricsheet](https://cricsheet.org/), made available under the [Open Data Commons Attribution License 1.0](https://opendatacommons.org/licenses/by/1-0/). The [license supplied with the data](DATA-LICENSE.txt) is included. The score totals, graphs and rankings are calculated here. This independent project is unaffiliated with the IPL and its teams.

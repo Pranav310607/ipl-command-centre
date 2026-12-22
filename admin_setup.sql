@@ -7,11 +7,11 @@
 USE IPL_DB;
 
 -- Admin users table
--- password_hash stores Werkzeug bcrypt hashes (up to 256 chars)
+-- password_hash stores Werkzeug password hashes (up to 256 chars)
 CREATE TABLE IF NOT EXISTS Admin (
     admin_id        INT             AUTO_INCREMENT PRIMARY KEY,
     username        VARCHAR(50)     NOT NULL UNIQUE,
-    password_hash   VARCHAR(256)    NOT NULL COMMENT 'Werkzeug generate_password_hash (bcrypt)',
+    password_hash   VARCHAR(256)    NOT NULL COMMENT 'Werkzeug generate_password_hash',
     role            ENUM('admin','superadmin') DEFAULT 'admin',
     is_active       TINYINT(1)      DEFAULT 1,
     last_login      DATETIME        DEFAULT NULL,
@@ -45,21 +45,4 @@ CREATE TABLE IF NOT EXISTS Audit_Log (
 );
 
 -- ============================================================
--- Default admin user
--- Username : admin
--- Password : admin123
--- ⚠️  CHANGE THIS PASSWORD immediately after first login via
---     POST /api/admin/change-password
--- The hash below was generated with Werkzeug generate_password_hash('admin123')
--- ============================================================
-INSERT IGNORE INTO Admin (username, password_hash, role)
-VALUES (
-    'admin',
-    'pbkdf2:sha256:600000$placeholder$change_this_via_setup_admin_endpoint',
-    'superadmin'
-);
-
--- Note: After running this file, hit http://localhost:5000/api/setup-admin
--- in your browser once — it will regenerate the hash correctly using Python.
-
-SELECT 'Setup complete. Visit /api/setup-admin to finalize.' AS status;
+-- Create a local administrator with flask --app app create-admin USERNAME.

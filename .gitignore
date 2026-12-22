@@ -26,3 +26,7 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Optional browser test dependencies
+node_modules/
+test-results/
