@@ -1,14 +1,16 @@
-import click
-from db import execute, query
-from werkzeug.security import generate_password_hash
-from flask import Flask, jsonify, send_from_directory
-from flask_cors import CORS
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
-from dotenv import load_dotenv
+"""Local Flask host for the offline scorebook and optional MySQL tools."""
+from collections import deque
 import os
-load_dotenv()
+from threading import Lock
+from time import monotonic
 
+import click
+from flask import Flask, jsonify, request, send_from_directory
+from flask_cors import CORS
+from mysql.connector import Error
+from werkzeug.security import generate_password_hash
+
+from db import attach_transactions, execute, query
 from routes.teams   import teams_bp
 from routes.players import players_bp
 from routes.matches import matches_bp
@@ -22,7 +24,47 @@ if origin:
     CORS(app, resources={r"/api/*": {"origins": [origin]}},
          allow_headers=["Content-Type", "X-Session-Id"])
 
-app.limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri="memory://")
+app.url_map.strict_slashes = False
+attach_transactions(app)
+# Single-process development server. Keep the login window bounded per client.
+_login_window = {}
+_login_lock = Lock()
+
+
+@app.before_request
+def login_limit():
+    if request.endpoint != "admin.login":
+        return None
+    with _login_lock:
+        now = monotonic()
+        for addr in list(_login_window):
+            if _login_window[addr][-1] <= now - 60:
+                del _login_window[addr]
+        times = _login_window.setdefault(request.remote_addr, deque())
+        while times and times[0] <= now - 60:
+            times.popleft()
+        if len(times) >= 10:
+            return rate_limited(None)
+        times.append(now)
+
+
+@app.errorhandler(Error)
+def database_error(error):
+    if error.errno == 1062:
+        return jsonify(error="A record with that key already exists."), 409
+    if error.errno in (1048, 1264, 1265, 1292, 1364, 1366, 1406, 1451, 1452, 1644, 3819):
+        return jsonify(error="Check the team, season, player and score values."), 400
+    if error.errno in (1045, 1049, 2002, 2003):
+        return jsonify(error="Database unavailable. Check the local connection settings."), 503
+    app.logger.exception("Database operation failed")
+    return jsonify(error="Database operation failed."), 500
+
+
+@app.errorhandler(400)
+def bad_request(error):
+    return jsonify(error=error.description), 400
+
+
 for resource, blueprint in [
     ("teams", teams_bp), ("players", players_bp), ("matches", matches_bp),
     ("seasons", seasons_bp), ("stats", stats_bp), ("admin", admin_bp),

@@ -847,7 +847,7 @@ mark{background:rgba(247,201,72,.2);color:var(--gold);border-radius:2px;padding:
 <!-- CONNECTION BAR -->
 <div id="conn-bar">
   <a href="ipl_dashboard.html" style="color:var(--cyan);text-decoration:none;font-weight:600">&larr; Match archive</a>
-  <span class="conn-label">MySQL sample</span>
+  <span class="conn-label">MySQL archive</span>
   <input type="text" id="api-url" readonly aria-label="Current API origin" value="http://127.0.0.1:5000" placeholder="http://127.0.0.1:5000"/>
   <button id="conn-btn" onclick="connect()">Connect</button>
   <div id="conn-status">
@@ -879,7 +879,7 @@ mark{background:rgba(247,201,72,.2);color:var(--gold);border-radius:2px;padding:
       <p>// Connect to your local API to explore match data, player stats, and season history</p>
     </div>
     <div class="kpi-row" id="home-kpis">
-      <div class="kpi k-gold"><span class="kpi-icon">🏟</span><div class="kpi-val" id="kpi-teams">–</div><div class="kpi-lbl">Active Teams</div></div>
+      <div class="kpi k-gold"><span class="kpi-icon">🏟</span><div class="kpi-val" id="kpi-teams">–</div><div class="kpi-lbl">Franchises</div></div>
       <div class="kpi k-cyan"><span class="kpi-icon">👤</span><div class="kpi-val" id="kpi-players">–</div><div class="kpi-lbl">Players</div></div>
       <div class="kpi k-red"><span class="kpi-icon">🏏</span><div class="kpi-val" id="kpi-matches">–</div><div class="kpi-lbl">Matches</div></div>
       <div class="kpi k-green"><span class="kpi-icon">🏆</span><div class="kpi-val" id="kpi-seasons">–</div><div class="kpi-lbl">Seasons</div></div>
@@ -1182,6 +1182,7 @@ mark{background:rgba(247,201,72,.2);color:var(--gold);border-radius:2px;padding:
           <div class="admin-form-title">Record Result for Match <span id="mrf-id" style="color:var(--cyan)"></span></div>
           <input type="hidden" id="mrf-match-id"/>
           <div class="admin-form-grid">
+            <div class="afield"><label>Match status</label><select id="mrf-status"><option>Scheduled</option><option>Completed</option><option>No result</option></select></div>
             <div class="afield"><label>Winner Team ID</label><input id="mrf-winner" type="number"/></div>
             <div class="afield"><label>Toss Winner Team ID</label><input id="mrf-toss" type="number"/></div>
             <div class="afield"><label>Decision</label><select id="mrf-decision"><option value="">Select</option><option>Bat</option><option>Field</option></select></div>
@@ -1473,6 +1474,7 @@ document.querySelectorAll('.nav-tab').forEach(btn=>{
     if(page==='teams' && document.getElementById('teams-content').innerHTML.includes('Connecting'))loadTeams();
     if(page==='seasons' && document.getElementById('seasons-content').innerHTML.includes('Connecting'))loadSeasons();
     if(page==='players') loadPlayers();
+  if(page==='matches') loadMatches();
     if(page==='h2h') populateH2HSelects();
   });
 });
@@ -1526,8 +1528,8 @@ async function loadHomeStats(){
       try{
         const matches=await api(`/api/matches?season=${sno}`);
         const arr=Array.isArray(matches)?matches:(matches.data||[]);
-        document.getElementById('kpi-matches').textContent=arr.length;
-        renderHomeRecent(arr.slice(-5).reverse(),seasons[0]);
+        document.getElementById('kpi-matches').textContent=seasons.reduce((n,item)=>n+Number(item.recorded_matches||0),0).toLocaleString('en-IN');
+        renderHomeRecent(arr.slice(0,5),seasons[0]);
       }catch(_){}
     }
     renderChampions(seasons.slice(0,6));
@@ -1616,11 +1618,13 @@ function renderTeamsGrid(teams,q=''){
   el.innerHTML=html;
 }
 
-async function openTeamDetail(id){
+async function openTeamDetail(id,requestedSeason){
   const el=document.getElementById('teams-content');
   el.innerHTML=`<button class="back-btn" onclick="renderTeamsGrid(teamsData)">← Back to Teams</button>`+loading();
   try{
-    const seasonSel=prompt('Season number? (leave blank for 17)','17')||'17';
+    const options=await api('/api/seasons');
+    const latest=options[0]?.season_no;
+    const seasonSel=Number(requestedSeason || latest);
     const [team,squad,staff,stats]=await Promise.all([
       api(`/api/teams/${id}`),
       api(`/api/teams/${id}/squad?season=${seasonSel}`),
@@ -1657,6 +1661,10 @@ async function openTeamDetail(id){
       <div class="dp-body">`;
 
     // Squad
+    html+='<label>Season <select id="team-season-pick" onchange="openTeamDetail('+Number(id)+',this.value)">'+options.map(opt=>
+      '<option value="'+opt.season_no+'" '+(opt.season_no===seasonSel?'selected':'')+'>'+opt.year+'</option>'
+    ).join('')+'</select></label>';
+    if(!squad.length) html+='<p>No recorded squad for this season.</p>';
     if(squad.length){
       html+=`<div class="stitle" style="margin-top:0">Squad · Season ${seasonSel}</div>
       <div class="tbl-wrap"><table>
@@ -1674,7 +1682,7 @@ async function openTeamDetail(id){
           <td class="td-m" style="font-family:var(--font-mono)">${p.jersey_no!=null?'#'+p.jersey_no:'–'}</td>
           <td class="td-m">${p.batting_style||'–'}</td>
           <td class="td-m">${p.bowling_style||'–'}</td>
-          <td class="td-num" style="text-align:right">${p.salary?(p.salary/100).toFixed(2):'–'}</td>
+          <td class="td-num" style="text-align:right">${p.salary?(p.salary/10000000).toFixed(2):'–'}</td>
         </tr>`;
       }
       html+='</tbody></table></div>';
@@ -1814,7 +1822,7 @@ async function openPlayerDetail(id){
       html+=`<div class="stitle">🏏 Batting Career</div>
       <div class="stat-grid">
         <div class="stat-box"><div class="sv">${fmt(batting.total_runs)}</div><div class="sl">Runs</div></div>
-        <div class="stat-box"><div class="sv cyan">${fmt(batting.matches??batting.innings)}</div><div class="sl">Matches</div></div>
+        <div class="stat-box"><div class="sv cyan">${fmt(batting.matches??batting.innings)}</div><div class="sl">Innings</div></div>
         <div class="stat-box"><div class="sv">${fmt(batting.batting_avg)}</div><div class="sl">Average</div></div>
         <div class="stat-box"><div class="sv green">${fmt(batting.strike_rate)}</div><div class="sl">Strike Rate</div></div>
         <div class="stat-box"><div class="sv">${fmt(batting.highest_score)}</div><div class="sl">High Score</div></div>
@@ -1901,7 +1909,7 @@ async function _loadMatches(){
 }
 
 function matchCardHTML(m,clickable=true){
-  const winner=m.winner_name?`<span class="winner">🏆 ${m.winner_name}</span> won`:'No result';
+  const winner=m.winner_name?`<span class="winner">🏆 ${m.winner_name}</span> won`:(m.status||'No result');
   const onclick=clickable?`onclick="openMatchDetail(${m.match_id})"`:'' ;
   return `<div class="match-card" ${onclick}>
     <div>
@@ -2098,7 +2106,7 @@ async function openSeasonDetail(no){
     // Points Table
     if(standings.length){
       const arr=Array.isArray(standings)?standings:(standings.data||[]);
-      html+=`<div class="stitle" style="margin-top:0">🏅 Points Table</div>
+      html+=`<div class="stitle" style="margin-top:0">🏅 Points Table</div><p style="font-size:13px;color:var(--text2);margin:0 0 12px">Recorded league fixtures only. NRR uses completed, full-quota games without revised targets or tie-breaks. Official tables may differ.</p>
       <div class="tbl-wrap"><table>
         <thead><tr><th>#</th><th>Team</th><th>M</th><th>W</th><th>L</th><th>NR</th><th>Pts</th><th>NRR</th></tr></thead>
         <tbody>`;
@@ -2893,7 +2901,7 @@ async function loadAdminMatches() {
         <td class="td-name">${m.team1_name || m.team1} vs ${m.team2_name || m.team2}</td>
         <td class="td-m">${fmtDate(m.match_date)}</td>
         <td>${typeBadge(m.match_type)}</td>
-        <td class="td-m" style="color:var(--green)">${m.winner_name || '–'}</td>
+        <td class="td-m" style="color:var(--green)">${m.winner_name || m.status || '–'}</td>
         <td class="td-m">S${m.season_no}</td>
         <td><button class="btn-record" onclick="openRecordResult(${m.match_id})">📝 Result</button></td>
       </tr>`;
@@ -2923,15 +2931,21 @@ async function submitAddMatch() {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-function openRecordResult(matchId) {
+async function openRecordResult(matchId) {
   document.getElementById('mrf-match-id').value = matchId;
   document.getElementById('mrf-id').textContent = '#' + matchId;
-  document.getElementById('mrf-winner').value = '';
-  document.getElementById('mrf-toss').value = '';
-  document.getElementById('mrf-decision').value = '';
-  document.getElementById('mrf-runs').value = '';
-  document.getElementById('mrf-wkts').value = '';
-  document.getElementById('mrf-pom').value = '';
+  try {
+    const [m, summary] = await Promise.all([
+      api('/api/matches/'+matchId),api('/api/matches/'+matchId+'/summary')
+    ]);
+    if (String(matchId)!==document.getElementById('mrf-match-id').value) return;
+    const fields = {winner:m.winner,status:m.status,toss:summary.toss_winner,
+      decision:summary.decision,runs:summary.win_by_runs,wkts:summary.win_by_wickets,
+      pom:summary.player_of_match};
+    for(const [key,value] of Object.entries(fields)){
+      document.getElementById('mrf-'+key).value = value ?? '';
+    }
+  } catch(e) { toast(e.message,'err'); return; }
   document.getElementById('match-result-form').style.display = 'block';
   document.getElementById('match-result-form').scrollIntoView({ behavior: 'smooth' });
 }
@@ -2939,6 +2953,7 @@ function openRecordResult(matchId) {
 async function submitMatchResult() {
   const id = document.getElementById('mrf-match-id').value;
   const data = {
+    status: document.getElementById('mrf-status').value,
     winner: parseInt(document.getElementById('mrf-winner').value) || null,
     toss_winner: parseInt(document.getElementById('mrf-toss').value) || null,
     decision: document.getElementById('mrf-decision').value || null,
@@ -2946,6 +2961,9 @@ async function submitMatchResult() {
     win_by_wickets: parseInt(document.getElementById('mrf-wkts').value) || null,
     player_of_match: parseInt(document.getElementById('mrf-pom').value) || null
   };
+  if(data.status!=='Completed'){
+    data.winner=null;data.win_by_runs=null;data.win_by_wickets=null;
+  }
   try {
     await adminApi(`/matches/${id}`, { method: 'PUT', body: JSON.stringify(data) });
     toast('✓ Match result saved', 'ok');
