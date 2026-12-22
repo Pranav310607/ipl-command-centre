@@ -1,5 +1,5 @@
 from flask import Blueprint, jsonify, request
-from db import query
+from db import query, positive_int
 
 stats_bp = Blueprint("stats", __name__)
 
@@ -8,7 +8,7 @@ stats_bp = Blueprint("stats", __name__)
 @stats_bp.route("/batting", methods=["GET"])
 def batting_stats():
     season = request.args.get("season")
-    limit  = int(request.args.get("limit", 50))
+    limit  = positive_int("limit", 50)
 
     if season:
         rows = query("""
@@ -22,7 +22,7 @@ def batting_stats():
                 SUM(bs.sixes)                                                      AS sixes,
                 COUNT(DISTINCT i.match_id)                                         AS matches,
                 ROUND(SUM(bs.runs)*100.0/NULLIF(SUM(bs.balls),0),2)               AS strike_rate,
-                ROUND(SUM(bs.runs)/NULLIF(COUNT(bs.player_id),0),2)               AS batting_avg,
+                ROUND(SUM(bs.runs)/NULLIF(SUM(bs.is_out),0),2)               AS batting_avg,
                 SUM(CASE WHEN bs.runs>=50 AND bs.runs<100 THEN 1 ELSE 0 END)      AS fifties,
                 SUM(CASE WHEN bs.runs>=100 THEN 1 ELSE 0 END)                     AS hundreds
             FROM Batting_Score bs
@@ -33,7 +33,7 @@ def batting_stats():
             JOIN Team     t ON t.team_id=c.team_id
             WHERE m.season_no=%s
             GROUP BY p.player_id,p.name,p.nationality,p.profile_image,t.name,t.short_name,t.logo_url
-            ORDER BY total_runs DESC LIMIT %s
+            ORDER BY total_runs DESC,p.name,p.player_id LIMIT %s
         """, (season, season, limit))
     else:
         rows = query("""
@@ -47,7 +47,7 @@ def batting_stats():
                 SUM(bs.sixes)                                                      AS sixes,
                 COUNT(DISTINCT i.match_id)                                         AS matches,
                 ROUND(SUM(bs.runs)*100.0/NULLIF(SUM(bs.balls),0),2)               AS strike_rate,
-                ROUND(SUM(bs.runs)/NULLIF(COUNT(bs.player_id),0),2)               AS batting_avg,
+                ROUND(SUM(bs.runs)/NULLIF(SUM(bs.is_out),0),2)               AS batting_avg,
                 SUM(CASE WHEN bs.runs>=50 AND bs.runs<100 THEN 1 ELSE 0 END)      AS fifties,
                 SUM(CASE WHEN bs.runs>=100 THEN 1 ELSE 0 END)                     AS hundreds
             FROM Batting_Score bs
@@ -56,7 +56,7 @@ def batting_stats():
             LEFT JOIN (SELECT player_id,team_id,ROW_NUMBER() OVER(PARTITION BY player_id ORDER BY season_no DESC) AS rn FROM Contract) c ON c.player_id=p.player_id AND c.rn=1
             LEFT JOIN Team t ON t.team_id=c.team_id
             GROUP BY p.player_id,p.name,p.nationality,p.profile_image,t.name,t.short_name,t.logo_url
-            ORDER BY total_runs DESC LIMIT %s
+            ORDER BY total_runs DESC,p.name,p.player_id LIMIT %s
         """, (limit,))
     return jsonify(rows)
 
@@ -65,17 +65,17 @@ def batting_stats():
 @stats_bp.route("/bowling", methods=["GET"])
 def bowling_stats():
     season = request.args.get("season")
-    limit  = int(request.args.get("limit", 50))
+    limit  = positive_int("limit", 50)
 
     if season:
         rows = query("""
             SELECT
                 p.player_id, p.name, p.nationality, p.profile_image,
                 t.name AS team_name, t.short_name, t.logo_url AS team_logo,
-                SUM(bw.wickets) AS total_wickets, SUM(bw.overs) AS total_overs,
+                SUM(bw.wickets) AS total_wickets, show_overs(SUM(balls_in(bw.overs))) AS total_overs,
                 SUM(bw.runs_conceded) AS runs_conceded,
                 COUNT(DISTINCT i.match_id) AS matches,
-                ROUND(SUM(bw.runs_conceded)/NULLIF(SUM(bw.overs),0),2) AS economy,
+                ROUND(6.0*SUM(bw.runs_conceded)/NULLIF(SUM(balls_in(bw.overs)),0),2) AS economy,
                 ROUND(SUM(bw.runs_conceded)/NULLIF(SUM(bw.wickets),0),2) AS bowling_avg
             FROM Bowling_Score bw
             JOIN Innings  i ON i.innings_id=bw.innings_id
@@ -85,17 +85,17 @@ def bowling_stats():
             JOIN Team     t ON t.team_id=c.team_id
             WHERE m.season_no=%s
             GROUP BY p.player_id,p.name,p.nationality,p.profile_image,t.name,t.short_name,t.logo_url
-            ORDER BY total_wickets DESC LIMIT %s
+            ORDER BY total_wickets DESC,p.name,p.player_id LIMIT %s
         """, (season, season, limit))
     else:
         rows = query("""
             SELECT
                 p.player_id, p.name, p.nationality, p.profile_image,
                 t.name AS team_name, t.short_name, t.logo_url AS team_logo,
-                SUM(bw.wickets) AS total_wickets, SUM(bw.overs) AS total_overs,
+                SUM(bw.wickets) AS total_wickets, show_overs(SUM(balls_in(bw.overs))) AS total_overs,
                 SUM(bw.runs_conceded) AS runs_conceded,
                 COUNT(DISTINCT i.match_id) AS matches,
-                ROUND(SUM(bw.runs_conceded)/NULLIF(SUM(bw.overs),0),2) AS economy,
+                ROUND(6.0*SUM(bw.runs_conceded)/NULLIF(SUM(balls_in(bw.overs)),0),2) AS economy,
                 ROUND(SUM(bw.runs_conceded)/NULLIF(SUM(bw.wickets),0),2) AS bowling_avg
             FROM Bowling_Score bw
             JOIN Innings  i ON i.innings_id=bw.innings_id
@@ -103,7 +103,7 @@ def bowling_stats():
             LEFT JOIN (SELECT player_id,team_id,ROW_NUMBER() OVER(PARTITION BY player_id ORDER BY season_no DESC) AS rn FROM Contract) c ON c.player_id=p.player_id AND c.rn=1
             LEFT JOIN Team t ON t.team_id=c.team_id
             GROUP BY p.player_id,p.name,p.nationality,p.profile_image,t.name,t.short_name,t.logo_url
-            ORDER BY total_wickets DESC LIMIT %s
+            ORDER BY total_wickets DESC,p.name,p.player_id LIMIT %s
         """, (limit,))
     return jsonify(rows)
 
@@ -207,7 +207,7 @@ def head_to_head():
         JOIN Team    t2 ON t2.team_id=m.team2
         LEFT JOIN Team   tw ON tw.team_id=m.winner
         LEFT JOIN Stadium st ON st.stadium_id=m.venue
-        WHERE (m.team1=%s AND m.team2=%s) OR (m.team1=%s AND m.team2=%s)
+        WHERE m.status<>'Scheduled' AND ((m.team1=%s AND m.team2=%s) OR (m.team1=%s AND m.team2=%s))
         ORDER BY m.match_date DESC
     """, (t1, t2, t2, t1))
 

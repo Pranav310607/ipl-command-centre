@@ -1,5 +1,5 @@
-from flask import Blueprint, jsonify, request, current_app
-from db import query, execute, get_connection
+from flask import Blueprint, jsonify, request
+from db import query, execute, positive_int
 from werkzeug.security import generate_password_hash, check_password_hash
 import secrets
 
@@ -32,64 +32,22 @@ def audit(admin, action, table, record_id, note, old=None, new=None):
 
 @admin_bp.route("/login", methods=["POST"])
 def login():
-    """Login — rate-limited to 10 attempts / minute per IP."""
-    limiter = current_app.limiter
-    limiter.limit("10 per minute")(lambda: None)()   # apply limit inline
-    try:
-        d = request.get_json() or {}
-        username = d.get("username", "").strip()
-        password = d.get("password", "")
-        if not username or not password:
-            return jsonify({"error": "Username and password are required"}), 400
-
-        ip = request.remote_addr
-
-        row = query(
-            "SELECT admin_id, password_hash, role, is_active FROM Admin WHERE username=%s",
-            (username,), fetchone=True
-        )
-        # Use check_password_hash (bcrypt-safe timing) — never compare raw hashes
-        if not row or not check_password_hash(row["password_hash"], password):
-            return jsonify({"error": "Invalid username or password"}), 401
-        if not row["is_active"]:
-            return jsonify({"error": "Account disabled"}), 403
-
-        token = secrets.token_hex(32)
-
-        try:
-            execute(
-                "INSERT INTO Admin_Session (session_id,admin_id,expires_at,ip_address) VALUES (%s,%s,DATE_ADD(NOW(),INTERVAL 8 HOUR),%s)",
-                (token, row["admin_id"], ip)
-            )
-        except Exception:
-            execute(
-                "INSERT INTO Admin_Session (session_id,admin_id,expires_at) VALUES (%s,%s,DATE_ADD(NOW(),INTERVAL 8 HOUR))",
-                (token, row["admin_id"])
-            )
-
-        try:
-            execute("UPDATE Admin SET last_login=NOW() WHERE admin_id=%s", (row["admin_id"],))
-        except Exception:
-            pass
-
-        try:
-            execute(
-                "INSERT INTO Audit_Log (admin_id,admin_name,action,table_name,note,ip_address) VALUES (%s,%s,'LOGIN','Admin','Login',%s)",
-                (row["admin_id"], username, ip)
-            )
-        except Exception:
-            try:
-                execute(
-                    "INSERT INTO Audit_Log (admin_id,admin_name,action,table_name,note) VALUES (%s,%s,'LOGIN','Admin','Login')",
-                    (row["admin_id"], username)
-                )
-            except Exception:
-                pass
-
-        return jsonify({"session_id": token, "role": row["role"], "username": username})
-
-    except Exception as e:
-        return jsonify({"error": f"Login failed: {str(e)}"}), 500
+    data = request.get_json() or {}
+    username = data.get("username", "").strip()
+    password = data.get("password", "")
+    if not username or not password:
+        return jsonify(error="Username and password are required"), 400
+    row = query("SELECT admin_id,username,password_hash,role,is_active FROM Admin WHERE username=%s",
+                (username,), fetchone=True)
+    if not row or not row["is_active"] or not check_password_hash(row["password_hash"], password):
+        return jsonify(error="Invalid username or password"), 401
+    token = secrets.token_hex(32)
+    execute("INSERT INTO Admin_Session (session_id,admin_id,expires_at,ip_address) "
+            "VALUES (%s,%s,DATE_ADD(NOW(),INTERVAL 8 HOUR),%s)",
+            (token, row["admin_id"], request.remote_addr))
+    execute("UPDATE Admin SET last_login=NOW() WHERE admin_id=%s", (row["admin_id"],))
+    audit(row, "LOGIN", "Admin", row["admin_id"], "Login")
+    return jsonify(session_id=token, role=row["role"], username=row["username"])
 
 
 @admin_bp.route("/logout", methods=["POST"])
@@ -131,12 +89,11 @@ def admin_add_player():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(player_id),0)+1 AS nid FROM Player", fetchone=True) or {}).get("nid", 1)
-    execute("""
+    next_id = execute("""
         INSERT INTO Player (player_id,name,age,role,jersey_no,debut_year,nationality,
                             batting_style,bowling_style,profile_image,is_active)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1)
-    """, (next_id, d.get("name"), d.get("age"), d.get("role"), d.get("jersey_no"),
+    """, (None, d.get("name"), d.get("age"), d.get("role"), d.get("jersey_no"),
           d.get("debut_year"), d.get("nationality"), d.get("batting_style"),
           d.get("bowling_style"), d.get("profile_image")))
     audit(admin, "INSERT", "Player", next_id, f"Added player: {d.get('name')}", new=str(d))
@@ -193,11 +150,10 @@ def admin_add_team():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(team_id),0)+1 AS nid FROM Team", fetchone=True) or {}).get("nid", 1)
-    execute("""
+    next_id = execute("""
         INSERT INTO Team (team_id,name,short_name,slogan,trophies,sponsor,home_ground,city,logo_url,owner_id,is_active)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1)
-    """, (next_id, d.get("name"), d.get("short_name"), d.get("slogan"), d.get("trophies", 0),
+    """, (None, d.get("name"), d.get("short_name"), d.get("slogan"), d.get("trophies", 0),
           d.get("sponsor"), d.get("home_ground"), d.get("city"), d.get("logo_url"), d.get("owner_id")))
     audit(admin, "INSERT", "Team", next_id, f"Added team: {d.get('name')}", new=str(d))
     return jsonify({"message": "Team added", "team_id": next_id}), 201
@@ -275,6 +231,10 @@ def admin_add_contract():
     d = request.get_json() or {}
     if not all(k in d for k in ("team_id", "player_id", "season_no")):
         return jsonify({"error": "team_id, player_id and season_no are required"}), 400
+    prior = query("SELECT team_id FROM Contract WHERE player_id=%s AND season_no=%s FOR UPDATE",
+                  (d["player_id"], d["season_no"]), True)
+    if prior and str(prior["team_id"]) != str(d["team_id"]):
+        return jsonify(error="Player already belongs to another team this season."), 409
     execute("""
         INSERT INTO Contract (team_id,player_id,season_no,salary)
         VALUES (%s,%s,%s,%s)
@@ -311,12 +271,11 @@ def admin_add_match():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(match_id),0)+1 AS nid FROM Matches", fetchone=True) or {}).get("nid", 1)
-    execute("""
-        INSERT INTO Matches (match_id,season_no,match_no,match_type,match_date,team1,team2,winner,venue)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-    """, (next_id, d.get("season_no"), d.get("match_no"), d.get("match_type", "League"),
-          d.get("match_date"), d.get("team1"), d.get("team2"), d.get("winner"), d.get("venue")))
+    next_id = execute("""
+        INSERT INTO Matches (match_id,season_no,match_no,match_type,match_date,team1,team2,winner,venue,status)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+    """, (None, d.get("season_no"), d.get("match_no"), d.get("match_type", "League"),
+          d.get("match_date"), d.get("team1"), d.get("team2"), d.get("winner"), d.get("venue"), d.get("status","Scheduled")))
     audit(admin, "INSERT", "Matches", next_id, f"Scheduled match #{next_id}", new=str(d))
     return jsonify({"message": "Match added", "match_id": next_id}), 201
 
@@ -328,24 +287,34 @@ def admin_update_match(mid):
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    old = query("SELECT * FROM Matches WHERE match_id=%s", (mid,), fetchone=True)
-    fields = ["winner", "match_date", "match_type", "venue"]
+    old = query("SELECT * FROM Matches WHERE match_id=%s FOR UPDATE", (mid,), fetchone=True)
+    if not old:
+        return jsonify(error="Match not found"), 404
+    if d.get("status") in ("No result", "Scheduled"):
+        d["winner"] = None
+    if d.get("status") == "Completed" and not d.get("winner",old["winner"]):
+        return jsonify(error="Select the winning team."), 400
+    fields = ["winner", "match_date", "match_type", "venue", "status"]
     updates = {f: d[f] for f in fields if f in d}
     if updates:
         sc = ", ".join(f"{k}=%s" for k in updates)
         execute(f"UPDATE Matches SET {sc} WHERE match_id=%s", list(updates.values()) + [mid])
 
-    if any(k in d for k in ["toss_winner","decision","win_by_runs","win_by_wickets","player_of_match"]):
-        sno = (query("SELECT season_no FROM Matches WHERE match_id=%s", (mid,), fetchone=True) or {}).get("season_no")
+    columns = ("toss_winner","decision","win_by_runs","win_by_wickets","player_of_match")
+    if any(k in d for k in columns) or "winner" in d:
+        current = query("SELECT * FROM Match_Summary WHERE match_id=%s FOR UPDATE", (mid,), True) or {}
+        if old["winner"] != d.get("winner",old["winner"]):
+            current.update(win_by_runs=None,win_by_wickets=None)
+        values = tuple(d.get(k,current.get(k)) for k in columns)
+        if any(values[2:4]) and not d.get("winner",old["winner"]):
+            return jsonify(error="A margin requires a winner."), 400
         execute("""
             INSERT INTO Match_Summary (match_id,season_no,toss_winner,decision,win_by_runs,win_by_wickets,player_of_match)
             VALUES (%s,%s,%s,%s,%s,%s,%s)
-            ON DUPLICATE KEY UPDATE
-                toss_winner=%s, decision=%s, win_by_runs=%s, win_by_wickets=%s, player_of_match=%s
-        """, (mid, sno, d.get("toss_winner"), d.get("decision"), d.get("win_by_runs"),
-              d.get("win_by_wickets"), d.get("player_of_match"),
-              d.get("toss_winner"), d.get("decision"), d.get("win_by_runs"),
-              d.get("win_by_wickets"), d.get("player_of_match")))
+            ON DUPLICATE KEY UPDATE toss_winner=%s, decision=%s, win_by_runs=%s,
+                                    win_by_wickets=%s, player_of_match=%s
+        """, (mid,old["season_no"],*values,*values))
+
     audit(admin, "UPDATE", "Matches", mid, f"Updated match {mid}", old=str(old), new=str(d))
     return jsonify({"message": "Match updated"})
 
@@ -361,12 +330,11 @@ def admin_add_innings():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(innings_id),0)+1 AS nid FROM Innings", fetchone=True) or {}).get("nid", 1)
     sno = (query("SELECT season_no FROM Matches WHERE match_id=%s", (d.get("match_id"),), fetchone=True) or {}).get("season_no")
-    execute("""
+    next_id = execute("""
         INSERT INTO Innings (innings_id,match_id,season_no,innings_no,batting_team,runs,wickets,overs,extras)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-    """, (next_id, d.get("match_id"), sno, d.get("innings_no"), d.get("batting_team"),
+    """, (None, d.get("match_id"), sno, d.get("innings_no"), d.get("batting_team"),
           d.get("runs", 0), d.get("wickets", 0), d.get("overs", 0), d.get("extras", 0)))
     audit(admin, "INSERT", "Innings", next_id, f"Added innings for match {d.get('match_id')}")
     return jsonify({"message": "Innings added", "innings_id": next_id}), 201
@@ -379,6 +347,8 @@ def admin_add_batting():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
+    if not d.get("innings_id") or not d.get("player_id"):
+        return jsonify(error="Innings and player are required."), 400
     execute("""
         INSERT INTO Batting_Score (innings_id,player_id,runs,balls,fours,sixes,is_out,dismissal)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
@@ -398,6 +368,8 @@ def admin_add_bowling():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
+    if not d.get("innings_id") or not d.get("player_id"):
+        return jsonify(error="Innings and player are required."), 400
     execute("""
         INSERT INTO Bowling_Score (innings_id,player_id,overs,maidens,wickets,runs_conceded,wides,no_balls)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
@@ -437,12 +409,11 @@ def admin_add_award():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(award_id),0)+1 AS nid FROM Awards", fetchone=True) or {}).get("nid", 1)
-    execute("""
+    next_id = execute("""
         INSERT INTO Awards (award_id,award_name,player_id,season_no)
         VALUES (%s,%s,%s,%s)
-        ON DUPLICATE KEY UPDATE player_id=%s
-    """, (next_id, d.get("award_name"), d.get("player_id"), d.get("season_no"), d.get("player_id")))
+        ON DUPLICATE KEY UPDATE award_id=LAST_INSERT_ID(award_id), player_id=%s
+    """, (None, d.get("award_name"), d.get("player_id"), d.get("season_no"), d.get("player_id")))
     audit(admin, "INSERT", "Awards", next_id, f"Award: {d.get('award_name')} → player {d.get('player_id')}", new=str(d))
     return jsonify({"message": "Award assigned", "award_id": next_id}), 201
 
@@ -469,11 +440,10 @@ def admin_add_staff():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(staff_id),0)+1 AS nid FROM Staff", fetchone=True) or {}).get("nid", 1)
-    execute("""
+    next_id = execute("""
         INSERT INTO Staff (staff_id,team_id,name,salary,age,nationality,position,is_active)
         VALUES (%s,%s,%s,%s,%s,%s,%s,1)
-    """, (next_id, d.get("team_id"), d.get("name"), d.get("salary"),
+    """, (None, d.get("team_id"), d.get("name"), d.get("salary"),
           d.get("age"), d.get("nationality"), d.get("position")))
     audit(admin, "INSERT", "Staff", next_id, f"Added staff: {d.get('name')}")
     return jsonify({"message": "Staff added", "staff_id": next_id}), 201
@@ -509,9 +479,8 @@ def admin_add_owner():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(owner_id),0)+1 AS nid FROM Owner", fetchone=True) or {}).get("nid", 1)
-    execute("INSERT INTO Owner (owner_id,name,net_worth,currency,profession) VALUES (%s,%s,%s,%s,%s)",
-            (next_id, d.get("name"), d.get("net_worth"), d.get("currency", "USD"), d.get("profession")))
+    next_id = execute("INSERT INTO Owner (owner_id,name,net_worth,currency,profession) VALUES (%s,%s,%s,%s,%s)",
+            (None, d.get("name"), d.get("net_worth"), d.get("currency", "USD"), d.get("profession")))
     audit(admin, "INSERT", "Owner", next_id, f"Added owner: {d.get('name')}")
     return jsonify({"message": "Owner added", "owner_id": next_id}), 201
 
@@ -535,9 +504,8 @@ def admin_add_stadium():
     if not admin:
         return jsonify({"error": "Unauthorized"}), 401
     d = request.get_json() or {}
-    next_id = (query("SELECT COALESCE(MAX(stadium_id),0)+1 AS nid FROM Stadium", fetchone=True) or {}).get("nid", 1)
-    execute("INSERT INTO Stadium (stadium_id,name,capacity,location,city,area,image_url) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (next_id, d.get("name"), d.get("capacity"), d.get("location"), d.get("city"), d.get("area"), d.get("image_url")))
+    next_id = execute("INSERT INTO Stadium (stadium_id,name,capacity,location,city,area,image_url) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (None, d.get("name"), d.get("capacity"), d.get("location"), d.get("city"), d.get("area"), d.get("image_url")))
     audit(admin, "INSERT", "Stadium", next_id, f"Added stadium: {d.get('name')}")
     return jsonify({"message": "Stadium added", "stadium_id": next_id}), 201
 
@@ -554,7 +522,7 @@ def admin_audit():
         return jsonify({"error": "Unauthorized"}), 401
     if admin["role"] != "superadmin":
         return jsonify({"error": "Superadmin only"}), 403
-    limit = int(request.args.get("limit", 100))
+    limit = positive_int("limit", 100)
     table = request.args.get("table")
     if table:
         rows = query("SELECT * FROM Audit_Log WHERE table_name=%s ORDER BY created_at DESC LIMIT %s", (table, limit))
@@ -576,8 +544,8 @@ def change_password():
     d = request.get_json() or {}
     old_pw = d.get("old_password", "")
     new_pw = d.get("new_password", "")
-    if len(new_pw) < 8:
-        return jsonify({"error": "New password must be at least 8 characters"}), 400
+    if len(new_pw) < 12:
+        return jsonify({"error": "New password must be at least 12 characters"}), 400
 
     row = query("SELECT password_hash FROM Admin WHERE admin_id=%s", (admin["admin_id"],), fetchone=True)
     if not row or not check_password_hash(row["password_hash"], old_pw):
@@ -585,6 +553,7 @@ def change_password():
 
     execute("UPDATE Admin SET password_hash=%s WHERE admin_id=%s",
             (generate_password_hash(new_pw), admin["admin_id"]))
+    execute("DELETE FROM Admin_Session WHERE admin_id=%s AND session_id<>%s", (admin["admin_id"],sid))
     audit(admin, "UPDATE", "Admin", admin["admin_id"], "Password changed")
     return jsonify({"message": "Password updated"})
 
@@ -611,8 +580,8 @@ def admin_create_user():
         return jsonify({"error": "Superadmin only"}), 403
     d = request.get_json() or {}
     password = d.get("password", "")
-    if len(password) < 8:
-        return jsonify({"error": "Password must be at least 8 characters"}), 400
+    if len(password) < 12:
+        return jsonify({"error": "Password must be at least 12 characters"}), 400
     execute("INSERT INTO Admin (username,password_hash,role) VALUES (%s,%s,%s)",
             (d.get("username"), generate_password_hash(password), d.get("role", "admin")))
     audit(admin, "INSERT", "Admin", d.get("username"), f"Created admin: {d.get('username')}")

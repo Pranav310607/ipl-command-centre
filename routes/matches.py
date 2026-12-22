@@ -1,5 +1,5 @@
 from flask import Blueprint, jsonify, request
-from db import query, call_procedure
+from db import query, call_procedure, paginate
 
 matches_bp = Blueprint("matches", __name__)
 
@@ -18,15 +18,18 @@ def get_matches():
         sql += " AND season_no = %s"
         params.append(season)
     if team:
-        sql += " AND (team1_name LIKE %s OR team2_name LIKE %s)"
-        params.extend([f"%{team}%", f"%{team}%"])
+        if team.isdecimal():
+            sql += " AND (team1 = %s OR team2 = %s)"
+            params.extend([team, team])
+        else:
+            sql += " AND (team1_name LIKE %s OR team2_name LIKE %s OR team1_short=%s OR team2_short=%s)"
+            params.extend([f"%{team}%", f"%{team}%", team, team])
+
     if match_type:
         sql += " AND match_type = %s"
         params.append(match_type)
 
-    sql += " ORDER BY match_date"
-    rows = query(sql, params)
-    return jsonify(rows)
+    return jsonify(paginate(sql, params, " ORDER BY match_date DESC,match_id DESC"))
 
 
 # GET /api/matches/<id>
@@ -62,6 +65,7 @@ def get_match_summary(match_id):
 def get_scorecard(match_id):
     results = call_procedure("get_match_scorecard", (match_id,))
     return jsonify({
+        "super_overs": query("SELECT * FROM Super_Over WHERE match_id=%s ORDER BY sequence_no",(match_id,)),
         "match_info": results[0][0] if results and results[0] else {},
         "batting":    results[1]    if len(results) > 1 else [],
         "bowling":    results[2]    if len(results) > 2 else []
@@ -128,7 +132,7 @@ def get_bowling_scorecard(match_id, innings_no):
             bw.runs_conceded,
             bw.wides,
             bw.no_balls,
-            ROUND(bw.runs_conceded / NULLIF(bw.overs, 0), 2) AS economy
+            calc_economy(bw.runs_conceded,bw.overs) AS economy
         FROM Bowling_Score bw
         JOIN Innings i ON i.innings_id = bw.innings_id
         JOIN Player  p ON p.player_id  = bw.player_id

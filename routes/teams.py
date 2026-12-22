@@ -34,7 +34,7 @@ def get_team(team_id):
 # GET /api/teams/<id>/squad?season=17
 @teams_bp.route("/<int:team_id>/squad", methods=["GET"])
 def get_squad(team_id):
-    season = request.args.get("season", "17")
+    season = request.args.get("season") or query("SELECT MAX(season_no) AS n FROM Contract WHERE team_id=%s",(team_id,),True)["n"]
     rows = query("""
         SELECT * FROM v_team_squad
         WHERE team_id = %s AND season_no = %s
@@ -57,9 +57,9 @@ def get_staff(team_id):
 # GET /api/teams/<id>/stats?season=17
 @teams_bp.route("/<int:team_id>/stats", methods=["GET"])
 def get_team_stats(team_id):
-    season = request.args.get("season", "17")
+    season = request.args.get("season") or query("SELECT MAX(season_no) AS n FROM Contract WHERE team_id=%s",(team_id,),True)["n"]
     row = query("""
-        SELECT * FROM v_points_table
+        SELECT *,matches_played AS matches FROM v_points_table
         WHERE team_id = %s AND season_no = %s
     """, (team_id, season), fetchone=True)
     return jsonify(row or {})
